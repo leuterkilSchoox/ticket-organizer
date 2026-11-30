@@ -457,12 +457,12 @@ function renderKanban() {
 }
 
 function renderTodos() {
-  document.getElementById('todoList').replaceChildren(...state.todos.map(t => h('li', { className: t.done ? 'done' : '' },
-    h('input', { type: 'checkbox', checked: t.done, onchange() { t.done = !t.done; save(); renderTodos(); } }),
-    h('span', { textContent: t.text }),
-    h('input', { type: 'datetime-local', value: t.remind || '', title: t('Υπενθύμιση', 'Reminder'), className: t.remind ? '' : 'unset',
-      onchange(e) { t.remind = e.target.value; e.target.className = t.remind ? '' : 'unset'; save(); } }),
-    h('button', { className: 'del', textContent: '✕', onclick() { state.todos = state.todos.filter(x => x !== t); save(); renderTodos(); } }))));
+  document.getElementById('todoList').replaceChildren(...state.todos.map(td => h('li', { className: td.done ? 'done' : '' },
+    h('input', { type: 'checkbox', checked: td.done, onchange() { td.done = !td.done; save(); renderTodos(); } }),
+    h('span', { textContent: td.text }),
+    h('input', { type: 'datetime-local', value: td.remind || '', title: t('Υπενθύμιση', 'Reminder'), className: td.remind ? '' : 'unset',
+      onchange(e) { td.remind = e.target.value; e.target.className = td.remind ? '' : 'unset'; save(); } }),
+    h('button', { className: 'del', textContent: '✕', onclick() { state.todos = state.todos.filter(x => x !== td); save(); renderTodos(); } }))));
 }
 
 // a board re-render would drop text being typed in a card, so board updates wait while a field there is focused
