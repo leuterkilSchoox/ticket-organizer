@@ -52,6 +52,26 @@
   #customTheme { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; margin-bottom: 16px; }
   #customTheme input { display: inline; width: 48px; margin: 0; padding: 0 2px; }
   #settings .error { color: #b71c1c; }
+  #sprints { padding: 16px; overflow: auto; flex: 1; min-height: 0; }
+  #sprints table { border-collapse: collapse; margin-top: 12px; }
+  #sprints th, #sprints td { border: 1px solid var(--border); padding: 4px 6px; font-size: 13px; }
+  #sprints th { font-weight: 500; white-space: nowrap; }
+  #sprints th.today { color: var(--accent); }
+  #sprints .wk { border-left: 3px solid var(--border); }
+  #sprints td.ticket { border-left: 6px solid; max-width: 360px; }
+  #sprints td.ticket div { display: flex; gap: 6px; align-items: center; }
+  #sprints td.ticket span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sprints td.ticket small { color: var(--muted); }
+  #sprints td.day { width: 56px; cursor: pointer; user-select: none; }
+  #sprints td.on { background: var(--accent); }
+  #sprints td.sel { outline: 2px dashed var(--accent); outline-offset: -3px; }
+  #sprints .agenda { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+  #sprints .agenda > div { background: var(--col); border-radius: 8px; padding: 8px; min-height: 60px; font-size: 13px; }
+  #sprints .agenda strong.today { color: var(--accent); }
+  #sprints .agenda p { margin: 6px 0 0; padding: 4px 6px; background: var(--surface); border-left: 4px solid; border-radius: 4px; display: flex; gap: 6px; }
+  #sprints .agenda p span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .chip { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 10px; padding: 0 0 0 6px; }
+  .card .meta.wrap { flex-wrap: wrap; align-items: center; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -59,6 +79,7 @@
 <header>
   <button id="tabKanban" class="active">Kanban</button>
   <button id="tabTodo">Todo</button>
+  <button id="tabSprints">Sprints</button>
   <button id="tabSettings" data-en="Settings">Ρυθμίσεις</button>
   <button id="addCol" data-en="+ Column">+ Στήλη</button>
   <button id="enableNotif" hidden data-en="Enable notifications">Ενεργοποίηση ειδοποιήσεων</button>
@@ -70,6 +91,7 @@
   <form id="todoForm"><input id="todoInput" placeholder="Νέο todo…" data-en-ph="New todo…" style="width:100%"></form>
   <ul id="todoList" style="padding:0"></ul>
 </main>
+<main id="sprints" hidden></main>
 <main id="settings" hidden>
   <label><span data-en="Language">Γλώσσα</span>
     <select id="lang"><option value="el">Ελληνικά</option><option value="en">English</option></select>
@@ -108,18 +130,23 @@
 <script>
 const PRIORITIES = ['low', 'medium', 'high', 'critical'];
 
-// 2-week sprints anchored on Mon 2 Nov 2026, labelled Mon–Fri (weekends excluded); card.sprint stores the sprint's start date (YYYY-MM-DD)
+// 2-week sprints anchored on Mon 2 Nov 2026, labelled Mon–Fri (weekends excluded); card.sprints lists the sprints' start dates (YYYY-MM-DD)
+// card.days lists the planned work days (YYYY-MM-DD), set in the Sprints tab
 const SPRINT_ANCHOR = Date.UTC(2026, 10, 2), SPRINT_MS = 14 * 864e5;
 const isoDate = d => d.toISOString().slice(0, 10); // d is a UTC-midnight Date
 const fmtDate = iso => { const [, m, d] = iso.split('-').map(Number); return `${d}/${m}`; };
 const sprintLabel = iso => `${fmtDate(iso)} – ${fmtDate(isoDate(new Date(Date.parse(iso) + 11 * 864e5)))}`;
-function sprintOptions(selected) {
-  const now = new Date(), today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  const cur = Math.floor((today - SPRINT_ANCHOR) / SPRINT_MS);
-  const opts = [0, 1, 2, 3, 4, 5].map(i => isoDate(new Date(SPRINT_ANCHOR + (cur + i) * SPRINT_MS)));
-  if (selected && !opts.includes(selected)) opts.unshift(selected); // keep a past sprint visible
-  return opts;
+const todayIso = () => { const now = new Date(); return isoDate(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))); };
+const curSprint = () => isoDate(new Date(SPRINT_ANCHOR + Math.floor((Date.parse(todayIso()) - SPRINT_ANCHOR) / SPRINT_MS) * SPRINT_MS));
+// the current sprint, the next 5 and any extra (past) ones still in use
+function sprintOptions(extra = []) {
+  const opts = [0, 1, 2, 3, 4, 5].map(i => isoDate(new Date(Date.parse(curSprint()) + i * SPRINT_MS)));
+  return [...new Set([...extra, ...opts])].sort();
 }
+// the sprint's 10 work days: Mon–Fri of both weeks
+const sprintDays = iso => [0, 1, 2, 3, 4, 7, 8, 9, 10, 11].map(o => isoDate(new Date(Date.parse(iso) + o * 864e5)));
+const sprintsOf = card => card.sprints ||= [];
+const daysOf = card => card.days ||= [];
 const KEY = 'ticket-organizer';
 const uid = () => crypto.randomUUID();
 
@@ -152,6 +179,8 @@ if (!state.spaces) {
   for (const c of state.columns) c.space = state.spaces[0].id;
 }
 if (!state.spaces.some(s => s.id === state.space)) state.space = state.spaces[0].id;
+// older saves have one sprint per card
+for (const c of state.cards) if ('sprint' in c) { if (c.sprint) sprintsOf(c).push(c.sprint); delete c.sprint; }
 const spaceCols = id => state.columns.filter(c => c.space === id);
 const save = () => localStorage.setItem(KEY, JSON.stringify(state));
 const h = (tag, props = {}, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids); return el; };
@@ -365,18 +394,21 @@ function renderCard(card) {
       jenkinsLink),
     h('div', { className: 'meta' },
       h('label', {}, 'Due ', h('input', { type: 'date', value: card.due ?? '', onchange(e) { card.due = e.target.value; save(); } })),
-      h('label', {}, 'Sprint ', h('select', { onchange(e) { card.sprint = e.target.value; save(); } },
-        h('option', { value: '' }, '—'),
-        ...sprintOptions(card.sprint).map(s => h('option', { value: s, selected: s === card.sprint }, sprintLabel(s))))),
       h('label', {}, h('input', { type: 'checkbox', checked: !!card.ukg, onchange(e) { card.ukg = e.target.checked; save(); } }), ' UKG flag')),
+    h('div', { className: 'meta wrap' }, 'Sprints ',
+      ...sprintsOf(card).map(s => h('span', { className: 'chip' }, sprintLabel(s),
+        h('button', { className: 'del', textContent: '✕', title: t('Αφαίρεση sprint', 'Remove sprint'), onclick() { removeSprint(card, s); save(); renderKanban(); } }))),
+      h('select', { onchange(e) { sprintsOf(card).push(e.target.value); sprintsOf(card).sort(); save(); renderKanban(); } },
+        h('option', { value: '' }, '+ Sprint'),
+        ...sprintOptions().filter(s => !sprintsOf(card).includes(s)).map(s => h('option', { value: s }, sprintLabel(s))))),
     h('div', { className: 'meta' },
       h('label', {}, t('Υπενθύμιση ', 'Reminder '), h('input', { type: 'datetime-local', value: card.remind ?? '', onchange(e) { card.remind = e.target.value; save(); } }))),
   ] : [
     card.remind ? h('div', { className: 'summary' }, h('span', { title: t('Υπενθύμιση', 'Reminder') }, `⏰ ${fmtDate(card.remind.slice(0, 10))} ${card.remind.slice(11)}`)) : '',
-    card.due || card.sprint || card.ukg ? h('div', { className: 'summary' },
+    card.due || sprintsOf(card).length || card.ukg ? h('div', { className: 'summary' },
       card.ukg ? h('span', { title: t('Χρειάζεται UKG flag', 'Needs UKG flag') }, '⚑ UKG') : '',
       card.due ? h('span', { title: 'Due date' }, '📅 ' + fmtDate(card.due)) : '',
-      card.sprint ? h('span', { title: 'Sprint' }, 'Sprint ' + sprintLabel(card.sprint)) : '') : '',
+      card.sprints.length ? h('span', { title: 'Sprint' }, 'Sprint ' + card.sprints.map(sprintLabel).join(', ')) : '') : '',
     card.pr || card.branch ? h('div', { className: 'summary' },
       ...prList(card.pr).map(pr => h('span', { className: 'prText' }, pr.includes('#') ? pr : '#' + pr, ' ', prLink(pr))),
       card.branch ? h('span', { className: 'branchText', title: card.branch, textContent: '⎇ ' + card.branch }) : '',
@@ -456,6 +488,65 @@ function renderKanban() {
   }));
 }
 
+// also drops the planned days that fall in that sprint
+function removeSprint(card, s) {
+  card.sprints = sprintsOf(card).filter(x => x !== s);
+  card.days = daysOf(card).filter(d => !sprintDays(s).includes(d));
+}
+
+// Sprints tab: the selected sprint's tickets (all projects) × its 10 work days. Click a day, or drag across a row, to plan or unplan days.
+let calSprint = curSprint();
+function renderSprints() {
+  const days = sprintDays(calSprint), today = todayIso();
+  const inSprint = state.cards.filter(c => sprintsOf(c).includes(calSprint));
+  const others = state.cards.filter(c => !inSprint.includes(c));
+  const wd = t(['Δε', 'Τρ', 'Τε', 'Πε', 'Πα'], ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+  const row = card => {
+    const col = state.columns.find(c => c.id === card.col);
+    const cells = days.map((d, i) => h('td', { className: `day${daysOf(card).includes(d) ? ' on' : ''}${i === 5 ? ' wk' : ''}`, onpointerdown: e => dragDays(e, card, i) }));
+    return h('tr', {},
+      h('td', { className: 'ticket', style: `border-left-color:${state.colors[card.priority]}` }, h('div', {},
+        h('span', { title: card.title, textContent: card.title }),
+        col ? h('small', { textContent: col.title }) : '',
+        jiraLink(card.title),
+        h('button', { className: 'del', textContent: '✕', title: t('Αφαίρεση από το sprint', 'Remove from the sprint'), onclick() { removeSprint(card, calSprint); save(); renderSprints(); } }))),
+      ...cells);
+  };
+  // drag across a row's days: the first cell decides whether the range gets planned or cleared
+  function dragDays(e, card, from) {
+    e.preventDefault();
+    const tds = [...e.target.parentElement.querySelectorAll('td.day')], on = !daysOf(card).includes(days[from]);
+    let to = from;
+    const mark = () => tds.forEach((td, i) => td.classList.toggle('sel', i >= Math.min(from, to) && i <= Math.max(from, to)));
+    const move = ev => { const i = tds.indexOf(document.elementFromPoint(ev.clientX, ev.clientY)?.closest('td.day')); if (i >= 0) { to = i; mark(); } };
+    mark();
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', () => {
+      document.removeEventListener('pointermove', move);
+      const range = days.slice(Math.min(from, to), Math.max(from, to) + 1);
+      card.days = on ? [...new Set([...daysOf(card), ...range])].sort() : daysOf(card).filter(d => !range.includes(d));
+      save(); renderSprints();
+    }, { once: true });
+  }
+  document.getElementById('sprints').replaceChildren(
+    h('div', { className: 'meta' },
+      h('select', { onchange(e) { calSprint = e.target.value; renderSprints(); } },
+        ...sprintOptions([calSprint, ...state.cards.flatMap(sprintsOf)]).map(s => h('option', { value: s, selected: s === calSprint }, 'Sprint ' + sprintLabel(s) + (s === curSprint() ? t(' (τρέχον)', ' (current)') : '')))),
+      ' ',
+      h('select', { onchange(e) { const c = others.find(c => c.id === e.target.value); sprintsOf(c).push(calSprint); sprintsOf(c).sort(); save(); renderSprints(); } },
+        h('option', { value: '' }, t('+ Ticket στο sprint', '+ Ticket to the sprint')),
+        ...others.map(c => h('option', { value: c.id, textContent: c.title })))),
+    h('table', {},
+      h('tr', {}, h('th', {}, t('Ticket — κλικ ή σύρε στις μέρες', 'Ticket — click or drag across days')),
+        ...days.map((d, i) => h('th', { className: `${d === today ? 'today' : ''}${i === 5 ? ' wk' : ''}` }, wd[i % 5] + ' ' + fmtDate(d)))),
+      ...inSprint.map(row)),
+    // the same plan by day: what to work on each day
+    h('div', { className: 'agenda' }, ...days.map((d, i) => h('div', {},
+      h('strong', { className: d === today ? 'today' : '' }, wd[i % 5] + ' ' + fmtDate(d)),
+      ...inSprint.filter(c => daysOf(c).includes(d)).map(c => h('p', { style: `border-left-color:${state.colors[c.priority]}` },
+        h('span', { textContent: c.title }), jiraLink(c.title)))))));
+}
+
 function renderTodos() {
   document.getElementById('todoList').replaceChildren(...state.todos.map(td => h('li', { className: td.done ? 'done' : '' },
     h('input', { type: 'checkbox', checked: td.done, onchange() { td.done = !td.done; save(); renderTodos(); } }),
@@ -493,13 +584,16 @@ document.getElementById('todoForm').onsubmit = e => {
 document.getElementById('addCol').onclick = () => {
   state.columns.push({ id: uid(), space: state.space, title: t('Νέα στήλη', 'New column'), notify: '' }); save(); renderKanban();
 };
-const tabs = { tabKanban: 'kanban', tabTodo: 'todo', tabSettings: 'settings' };
+const tabs = { tabKanban: 'kanban', tabTodo: 'todo', tabSprints: 'sprints', tabSettings: 'settings' };
 for (const [btn, view] of Object.entries(tabs)) document.getElementById(btn).onclick = () => {
   for (const [b, v] of Object.entries(tabs)) {
     document.getElementById(b).classList.toggle('active', b === btn);
     document.getElementById(v).hidden = v !== view;
   }
   document.getElementById('addCol').hidden = document.getElementById('spacebar').hidden = view !== 'kanban';
+  // each view edits the same cards, so refresh the one being shown
+  if (view === 'kanban') renderKanban();
+  if (view === 'sprints') renderSprints();
 };
 const notifBtn = document.getElementById('enableNotif');
 notifBtn.hidden = Notification.permission === 'granted';
