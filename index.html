@@ -23,19 +23,13 @@
   .grip { color: var(--muted); padding: 0 2px; cursor: grab; font-size: 18px; user-select: none; }
   .dragging { opacity: .5; }
   .col .notify { font-size: 12px; }
-  .card { background: var(--surface); border-radius: 6px; padding: 8px; margin: 8px 0; border-left: 6px solid; box-shadow: 0 1px 2px #0002; }
+  .card { cursor: pointer; background: var(--surface); border-radius: 6px; padding: 8px; margin: 8px 0; border-left: 6px solid; box-shadow: 0 1px 2px #0002; }
   .card .row { display: flex; gap: 6px; align-items: center; }
-  .card .row input, .colhead input { flex: 1; min-width: 0; }
-  .card .row input { font-weight: 500; border-color: transparent; }
+  .colhead input { flex: 1; min-width: 0; }
+  .card .cardTitle { flex: 1; min-width: 0; padding: 2px 0; border: none; background: none; font: inherit; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
   .card textarea { width: 100%; margin-top: 6px; field-sizing: content; resize: none; }
   .card .summary { display: flex; gap: 8px; align-items: center; margin-top: 6px; font-size: 12px; color: var(--muted); }
   .card .summary .branchText { flex: 1; min-width: 0; font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card .toggle { padding: 0 2px; }
-  .card .meta { display: flex; gap: 6px; margin-top: 6px; font-size: 12px; }
-  .card .meta select { font-size: 12px; }
-  .card .branch { flex: 1; min-width: 0; font-family: monospace; font-size: 12px; }
-  .card .pr { flex: 1; min-width: 0; font-size: 12px; }
-  .card .meta .jira { align-self: center; }
   .jira { text-decoration: none; color: var(--accent); font-weight: bold; }
   .del { border: none; background: none; color: var(--muted); }
   #todo { max-width: 600px; width: calc(100% - 32px); margin: 24px auto; }
@@ -71,7 +65,16 @@
   #sprints .agenda p { margin: 6px 0 0; padding: 4px 6px; background: var(--surface); border-left: 4px solid; border-radius: 4px; display: flex; gap: 6px; }
   #sprints .agenda p span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .chip { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 10px; padding: 0 0 0 6px; }
-  .card .meta.wrap { flex-wrap: wrap; align-items: center; }
+  #cardDlg { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-sizing: border-box; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+  #cardDlg::backdrop { background: #0008; }
+  #cardDlg .body { padding: 16px; display: grid; gap: 10px; }
+  #cardDlg .row { display: flex; gap: 8px; align-items: center; }
+  #cardDlg .row > input:not([type]) { flex: 1; min-width: 0; }
+  #cardDlg .row > small { width: 90px; flex: none; color: var(--muted); }
+  #cardDlg .title { font-size: 18px; font-weight: 600; }
+  #cardDlg .slot { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #cardDlg textarea { width: 100%; min-height: 240px; resize: vertical; }
+  #cardDlg .delete { justify-self: end; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -87,6 +90,7 @@
 </header>
 <div id="spacebar"></div>
 <main id="kanban"></main>
+<dialog id="cardDlg"></dialog>
 <main id="todo" hidden>
   <form id="todoForm"><input id="todoInput" placeholder="Νέο todo…" data-en-ph="New todo…" style="width:100%"></form>
   <ul id="todoList" style="padding:0"></ul>
@@ -186,12 +190,12 @@ const save = () => localStorage.setItem(KEY, JSON.stringify(state));
 const h = (tag, props = {}, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids); return el; };
 
 // native confirm() breaks keyboard input in Electron afterwards, so confirm in-page with a second click
-function confirmBtn(title, onConfirm) {
-  return h('button', { className: 'del', title, textContent: '✕', onclick(e) {
+function confirmBtn(title, onConfirm, label = '✕') {
+  return h('button', { className: 'del', title, textContent: label, onclick(e) {
     const btn = e.currentTarget;
     if (btn.textContent === t('Σίγουρα;', 'Sure?')) return onConfirm();
     btn.textContent = t('Σίγουρα;', 'Sure?');
-    setTimeout(() => { btn.textContent = '✕'; }, 3000);
+    setTimeout(() => { btn.textContent = label; }, 3000);
   } });
 }
 
@@ -355,8 +359,8 @@ setInterval(syncJira, 5 * 60e3);
 // Clicking a button while a text field has unsaved edits fires `change` (→ re-render) between
 // mousedown and mouseup, which replaces the button and swallows the click. Text fields call
 // rerender() instead, which waits until the pointer is released.
-let pointerDown = false, renderPending = false;
-document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+let pointerDown = false, renderPending = false, downTarget; // downTarget: where the last press started
+document.addEventListener('pointerdown', e => { pointerDown = true; downTarget = e.target; }, true);
 document.addEventListener('pointerup', () => {
   pointerDown = false;
   if (renderPending) setTimeout(() => { renderPending = false; renderKanban(); });
@@ -376,34 +380,27 @@ function copyBtn(getValue) {
   } });
 }
 
-// closed (default): read-only PR/branch line; open: editable priority, PR and branch. Notes show in both.
+const prLink = pr => link(prUrl(pr), t(`Άνοιγμα PR ${prUrl(pr)}`, `Open PR ${prUrl(pr)}`));
+const jenkinsLink = card => card.branch ? link(state.settings.jenkinsUrl + encodeURIComponent(card.branch) + '/', t('Άνοιγμα στο Jenkins', 'Open in Jenkins')) : '';
+
+// read-only summary plus the quick note (card.notes); a click anywhere else opens the modal with everything editable
 function renderCard(card) {
-  const prLink = pr => link(prUrl(pr), t(`Άνοιγμα PR ${prUrl(pr)}`, `Open PR ${prUrl(pr)}`));
-  const jenkinsLink = card.branch ? link(state.settings.jenkinsUrl + encodeURIComponent(card.branch) + '/', t('Άνοιγμα στο Jenkins', 'Open in Jenkins')) : '';
-  const details = card.open ? [
-    h('div', { className: 'meta' },
-      h('select', { onchange(e) { card.priority = e.target.value; save(); renderKanban(); } },
-        ...PRIORITIES.map(p => h('option', { value: p, selected: p === card.priority }, p))),
-      h('input', { className: 'pr', placeholder: t('PR # ή URL (πολλά με κόμμα)', 'PR # or URL (comma-separated)'),
-        title: t('2419 = default repo, <repo>#123 ή paste του URL για άλλο repo. Πολλά PRs χωρισμένα με κόμμα', '2419 = default repo, <repo>#123 or paste the URL for another repo. Separate multiple PRs with commas'),
-        value: card.pr ?? '', onchange(e) { card.pr = parsePrs(e.target.value); save(); rerender(); } }),
-      ...prList(card.pr).map(prLink)),
-    h('div', { className: 'meta' },
-      h('input', { className: 'branch', placeholder: 'branch', value: card.branch ?? '', onchange(e) { card.branch = e.target.value.trim(); save(); rerender(); } }),
-      copyBtn(() => card.branch),
-      jenkinsLink),
-    h('div', { className: 'meta' },
-      h('label', {}, 'Due ', h('input', { type: 'date', value: card.due ?? '', onchange(e) { card.due = e.target.value; save(); } })),
-      h('label', {}, h('input', { type: 'checkbox', checked: !!card.ukg, onchange(e) { card.ukg = e.target.checked; save(); } }), ' UKG flag')),
-    h('div', { className: 'meta wrap' }, 'Sprints ',
-      ...sprintsOf(card).map(s => h('span', { className: 'chip' }, sprintLabel(s),
-        h('button', { className: 'del', textContent: '✕', title: t('Αφαίρεση sprint', 'Remove sprint'), onclick() { removeSprint(card, s); save(); renderKanban(); } }))),
-      h('select', { onchange(e) { sprintsOf(card).push(e.target.value); sprintsOf(card).sort(); save(); renderKanban(); } },
-        h('option', { value: '' }, '+ Sprint'),
-        ...sprintOptions().filter(s => !sprintsOf(card).includes(s)).map(s => h('option', { value: s }, sprintLabel(s))))),
-    h('div', { className: 'meta' },
-      h('label', {}, t('Υπενθύμιση ', 'Reminder '), h('input', { type: 'datetime-local', value: card.remind ?? '', onchange(e) { card.remind = e.target.value; save(); } }))),
-  ] : [
+  const own = 'a, button:not(.cardTitle), input, textarea, .grip'; // these handle their own clicks
+  return h('div', {
+    className: 'card', style: `border-left-color:${state.colors[card.priority]}; background:${state.colors[card.priority]}18`,
+    onclick(e) {
+      // a drag or text selection that started on one of them can end as a click on the card (detail 0 = keyboard click)
+      if (e.target.closest(own) || (e.detail && downTarget?.closest(own))) return;
+      openCard(card);
+    },
+  },
+    h('div', { className: 'row' },
+      dragHandle(t('Σύρε για να μετακινήσεις το ticket', 'Drag to move the ticket'), target => {
+        if (target.id === card.col) return;
+        card.col = target.id; save(); renderKanban(); notify(target, card);
+      }),
+      h('button', { className: 'cardTitle', textContent: card.title || '—', title: t('Άνοιγμα', 'Open') }),
+      jiraLink(card.title)),
     card.remind ? h('div', { className: 'summary' }, h('span', { title: t('Υπενθύμιση', 'Reminder') }, `⏰ ${fmtDate(card.remind.slice(0, 10))} ${card.remind.slice(11)}`)) : '',
     card.due || sprintsOf(card).length || card.ukg ? h('div', { className: 'summary' },
       card.ukg ? h('span', { title: t('Χρειάζεται UKG flag', 'Needs UKG flag') }, '⚑ UKG') : '',
@@ -413,23 +410,67 @@ function renderCard(card) {
       ...prList(card.pr).map(pr => h('span', { className: 'prText' }, pr.includes('#') ? pr : '#' + pr, ' ', prLink(pr))),
       card.branch ? h('span', { className: 'branchText', title: card.branch, textContent: '⎇ ' + card.branch }) : '',
       card.branch ? copyBtn(() => card.branch) : '',
-      jenkinsLink) : '',
-  ];
-  return h('div', {
-    className: 'card', style: `border-left-color:${state.colors[card.priority]}; background:${state.colors[card.priority]}18`,
-  },
+      jenkinsLink(card)) : '',
+    h('textarea', { placeholder: t('Σύντομη σημείωση…', 'Quick note…'), value: card.notes, onchange(e) { card.notes = e.target.value; save(); } }));
+}
+
+// Card modal. Its fields are built once on open, so a board re-render never replaces the one being typed in;
+// renderKanban() calls refreshCard() to update only the parts derived from them (links, sprints).
+const cardDlg = document.getElementById('cardDlg');
+let refreshCard = () => {};
+// blur first, so the field being edited saves
+const closeCard = () => { document.activeElement?.blur(); cardDlg.close(); };
+cardDlg.oncancel = e => { e.preventDefault(); closeCard(); };
+cardDlg.onclose = () => { refreshCard = () => {}; };
+cardDlg.onclick = e => { if (e.target === cardDlg && downTarget === cardDlg) closeCard(); }; // backdrop
+
+function openCard(card) {
+  const set = (key, get = e => e.target.value) => e => { card[key] = get(e); save(); rerender(); };
+  const row = (label, ...kids) => h('div', { className: 'row' }, h('small', { textContent: label }), ...kids);
+  const slot = () => h('span', { className: 'slot' });
+  const jira = slot(), prs = slot(), jenkins = slot(), sprints = slot();
+  const remind = h('input', { type: 'datetime-local', ariaLabel: t('Υπενθύμιση', 'Reminder'), value: card.remind ?? '', onchange: set('remind') });
+  // unchanged parts are left alone, so tabbing onto them keeps focus
+  const fill = (el, ...kids) => {
+    const fresh = h('span', { className: 'slot' }, ...kids);
+    if (!fresh.isEqualNode(el)) el.replaceChildren(...fresh.childNodes);
+  };
+  refreshCard = () => {
+    fill(jira, jiraLink(card.title));
+    fill(prs, ...prList(card.pr).map(prLink));
+    fill(jenkins, jenkinsLink(card));
+    fill(sprints,
+      ...sprintsOf(card).map(s => h('span', { className: 'chip' }, sprintLabel(s),
+        h('button', { className: 'del', textContent: '✕', title: t('Αφαίρεση sprint', 'Remove sprint'), onclick() { removeSprint(card, s); save(); renderKanban(); } }))),
+      h('select', { ariaLabel: 'Sprint', onchange(e) { sprintsOf(card).push(e.target.value); sprintsOf(card).sort(); save(); rerender(); } },
+        h('option', { value: '' }, '+ Sprint'),
+        ...sprintOptions().filter(s => !sprintsOf(card).includes(s)).map(s => h('option', { value: s }, sprintLabel(s)))));
+    if (remind.value !== (card.remind ?? '')) remind.value = card.remind ?? ''; // cleared when it fires
+  };
+  cardDlg.replaceChildren(h('div', { className: 'body' },
     h('div', { className: 'row' },
-      dragHandle(t('Σύρε για να μετακινήσεις το ticket', 'Drag to move the ticket'), target => {
-        if (target.id === card.col) return;
-        card.col = target.id; save(); renderKanban(); notify(target, card);
-      }),
-      h('button', { className: 'del toggle', textContent: card.open ? '▾' : '▸', title: card.open ? t('Λιγότερα', 'Less') : t('Περισσότερα', 'More'),
-        onclick() { card.open = !card.open; save(); renderKanban(); } }),
-      h('input', { value: card.title, onchange(e) { card.title = e.target.value; save(); rerender(); } }),
-      jiraLink(card.title),
-      confirmBtn(t('Διαγραφή', 'Delete'), () => { state.cards = state.cards.filter(c => c !== card); save(); renderKanban(); })),
-    ...details,
-    h('textarea', { placeholder: t('Σημειώσεις…', 'Notes…'), value: card.notes, onchange(e) { card.notes = e.target.value; save(); } }));
+      h('input', { className: 'title', ariaLabel: t('Τίτλος', 'Title'), value: card.title, onchange: set('title') }),
+      jira,
+      // autofocus here, not on a field: a focused field pauses Jira sync and reminders (boardBusy)
+      h('button', { className: 'close', autofocus: true, textContent: t('Κλείσιμο', 'Close'), onclick: closeCard })),
+    row(t('Προτεραιότητα', 'Priority'), h('select', { ariaLabel: t('Προτεραιότητα', 'Priority'), onchange: set('priority') },
+      ...PRIORITIES.map(p => h('option', { value: p, selected: p === card.priority }, p)))),
+    row('PR', h('input', { className: 'pr', ariaLabel: 'PR', placeholder: t('PR # ή URL (πολλά με κόμμα)', 'PR # or URL (comma-separated)'),
+      title: t('2419 = default repo, <repo>#123 ή paste του URL για άλλο repo. Πολλά PRs χωρισμένα με κόμμα', '2419 = default repo, <repo>#123 or paste the URL for another repo. Separate multiple PRs with commas'),
+      value: card.pr ?? '', onchange: set('pr', e => e.target.value = parsePrs(e.target.value)) }), prs),
+    row('Branch', h('input', { className: 'branch', ariaLabel: 'Branch', style: 'font-family:monospace', value: card.branch ?? '', onchange: set('branch', e => e.target.value = e.target.value.trim()) }),
+      copyBtn(() => card.branch ?? ''), jenkins),
+    row('Due', h('input', { type: 'date', ariaLabel: 'Due', value: card.due ?? '', onchange: set('due') }),
+      h('label', {}, h('input', { type: 'checkbox', checked: !!card.ukg, onchange: set('ukg', e => e.target.checked) }), ' UKG flag')),
+    row('Sprints', sprints),
+    row(t('Υπενθύμιση', 'Reminder'), remind),
+    h('textarea', { className: 'desc', ariaLabel: t('Περιγραφή', 'Description'), placeholder: t('Αναλυτική περιγραφή…', 'Full description…'), value: card.desc ?? '', onchange(e) { card.desc = e.target.value; save(); } }),
+    h('div', { className: 'delete' }, confirmBtn(t('Διαγραφή', 'Delete'), () => {
+      closeCard();
+      state.cards = state.cards.filter(c => c !== card); save(); renderKanban();
+    }, t('Διαγραφή', 'Delete')))));
+  refreshCard();
+  cardDlg.showModal();
 }
 
 // project spaces: each owns the columns with col.space === its id (cards follow their column)
@@ -457,6 +498,7 @@ function renderSpaces() {
 }
 
 function renderKanban() {
+  refreshCard();
   renderSpaces();
   document.getElementById('kanban').replaceChildren(...spaceCols(state.space).map(col => {
     const el = h('div', { className: 'col' },
@@ -556,8 +598,8 @@ function renderTodos() {
     h('button', { className: 'del', textContent: '✕', onclick() { state.todos = state.todos.filter(x => x !== td); save(); renderTodos(); } }))));
 }
 
-// a board re-render would drop text being typed in a card, so board updates wait while a field there is focused
-const boardBusy = () => document.activeElement?.matches('#kanban input, #kanban textarea, #kanban select, #spacebar input');
+// a board re-render would drop text being typed in a card, so board updates wait while a field there (or in the card modal) is focused
+const boardBusy = () => document.activeElement?.matches('#kanban input, #kanban textarea, #kanban select, #spacebar input, #cardDlg input, #cardDlg textarea, #cardDlg select');
 
 // fires due todo and card reminders (also ones missed while the app was closed) once, then clears them
 function checkReminders() {
